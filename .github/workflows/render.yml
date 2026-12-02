@@ -1,0 +1,66 @@
+name: Render Zanzibar Video
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/videos/02_zanzibar/**'
+      - 'public/02_zanzibar/**'
+      - 'src/engine/**'
+      - 'package.json'
+      - 'tsconfig.json'
+      - 'remotion.config.ts'
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      
+      - name: Install dependencies
+        run: npm ci
+      
+      - name: Install Chrome dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
+      
+      - name: Install Chromium
+        run: npx remotion install chromium
+      
+      - name: Run gates check
+        run: npm run gates
+      
+      - name: Render video (Lite)
+        env:
+          REMOTION_LOOK: lite
+          VIDEO: "02_zanzibar"
+        run: npx remotion render src/index.ts Preview out/preview_lite.mp4 --concurrency=2
+      
+      - name: Upload video artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zanzibar-preview-lite
+          path: out/preview_lite.mp4
+          retention-days: 30
+      
+      - name: Render video (Full)
+        env:
+          REMOTION_LOOK: full
+          VIDEO: "02_zanzibar"
+        run: npx remotion render src/index.ts Preview out/preview_full.mp4 --concurrency=2
+      
+      - name: Upload Full video artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zanzibar-preview-full
+          path: out/preview_full.mp4
+          retention-days: 30
