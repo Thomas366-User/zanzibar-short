@@ -1,0 +1,725 @@
+diff -ruN pa/remotion.config.ts pb/remotion.config.ts
+--- pa/remotion.config.ts	2026-12-12 13:09:30.878091993 +0000
++++ pb/remotion.config.ts	2026-12-12 13:09:30.879221275 +0000
+@@ -8,6 +8,8 @@
+ Config.overrideWebpackConfig((c) => {
+   const v = process.env.VIDEO || '01_example';
+   const full = process.env.REMOTION_LOOK === 'full';
+-  const plugins = full ? [...(c.plugins ?? []), new webpack.NormalModuleReplacementPlugin(/(^|\/)chars\/(rig|charparts|faceLight)$/, (r: any) => { r.request = r.request.replace(/chars\/(rig|charparts|faceLight)$/, 'chars_full/$1'); })] : c.plugins;
++  const aspect = process.env.REMOTION_ASPECT === '16:9' ? '16:9' : '9:16';
++  const base = [...(c.plugins ?? []), new webpack.DefinePlugin({__ASPECT__: JSON.stringify(aspect)})];
++  const plugins = full ? [...base, new webpack.NormalModuleReplacementPlugin(/(^|\/)chars\/(rig|charparts|faceLight)$/, (r: any) => { r.request = r.request.replace(/chars\/(rig|charparts|faceLight)$/, 'chars_full/$1'); })] : base;
+   return {...c, plugins, resolve: {...c.resolve, alias: {...(c.resolve?.alias ?? {}), '@story': path.resolve(process.cwd(), 'src/videos', v)}}};
+ });
+diff -ruN pa/src/Root.tsx pb/src/Root.tsx
+--- pa/src/Root.tsx	2026-12-12 13:09:30.882670939 +0000
++++ pb/src/Root.tsx	2026-12-12 13:09:30.883668592 +0000
+@@ -1,7 +1,10 @@
+ // Registers the video chosen by the VIDEO env var (render.command asks). Story = src/videos/<VIDEO>/.
++// Format: 9:16 (default) or 16:9 when REMOTION_ASPECT=16:9 (see references/09_WIDE_16x9.md).
+ import {Composition} from 'remotion';
+ import {Video, TOTAL} from './engine/render/Video';
++import {WIDE} from './engine/camera/camera';
++const [W, H] = WIDE ? [1920, 1080] : [1080, 1920];
+ export const Root = () => (<>
+-  <Composition id="Video" component={Video} durationInFrames={TOTAL} fps={30} width={1080} height={1920} />
+-  <Composition id="Preview" component={Video} durationInFrames={TOTAL} fps={30} width={540} height={960} />
++  <Composition id="Video" component={Video} durationInFrames={TOTAL} fps={30} width={W} height={H} />
++  <Composition id="Preview" component={Video} durationInFrames={TOTAL} fps={30} width={W / 2} height={H / 2} />
+ </>);
+diff -ruN pa/src/branding/Branding.tsx pb/src/branding/Branding.tsx
+--- pa/src/branding/Branding.tsx	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/branding/Branding.tsx	2026-12-12 13:09:30.917729653 +0000
+@@ -0,0 +1,55 @@
++// BRANDING stills (temporary compositions): profile picture + chroma-key full-body reference of the host 'dandy'.
++// Only the character is rendered: no set, no fog, no post chain (no ink/AO/bloom/grade/noise), no contact shadow, unlit cut-out materials
++// -> the colours are exactly the palette in charparts.ts (times the engine's day tint #fffdf9). Background = plain CSS behind a transparent canvas.
++// Render with:  npm run brand        (see references/10_BRANDING_STILLS.md)
++import React from 'react';
++import {AbsoluteFill, Still} from 'remotion';
++import {ThreeCanvas} from '@remotion/three';
++import {useThree} from '@react-three/fiber';
++import * as THREE from 'three';
++import {Character, setCharTint, type PersonP} from '../engine/chars/rig';
++import {setFaceLight, sunOffset} from '../engine/chars/faceLight';
++import {LOOK_CHAR_TINT, LOOK_LIGHT} from '../engine/look/look';
++
++/** The host, facing the camera, friendly face, low wave with his (screen-right) hand. */
++const HOST: PersonP = {who: 'dandy', p: [0, 0, 0], act: 'waveChest', lf: 30, expr: 'happy', gaze: 'cam', view: 'front', noShadow: true};
++const WAVE_FRAME = 5;           // frame passed to the animation (sets the elbow swing phase of the wave)
++
++/** Framing: pxPerM = pixels per metre at the character plane; cx / cy = world point (metres, cy above the GROUND) at the image centre. */
++export const BRAND = {
++  pfp: {w: 1080, h: 1080, pxPerM: 880, cx: 0.044, cy: 1.015,
++    // warm golden-cream centre -> amber -> terracotta rim; light behind the head, dark rim so the circular crop keeps a rich edge
++    bg: 'radial-gradient(circle at 50% 40%, #fff1cf 0%, #f6c877 40%, #e08a45 72%, #b9552e 100%)'},
++  green: {w: 1080, h: 1920, pxPerM: 1000, cx: 0.065, cy: 0.73, bg: '#00FF00'},
++};
++
++const NOINK = 3;                 // = engine/look/ink.ts NOINK
++const Cam: React.FC<{x: number; y: number; z: number}> = ({x, y, z}) => {
++  const {camera} = useThree();
++  camera.layers.enable(NOINK);   // the cut-out parts live on layer 3; in the videos the ink pass enables it, here nothing would be drawn without this
++  camera.position.set(x, y, z); camera.lookAt(x, y, 0); camera.updateProjectionMatrix();
++  return null;
++};
++const FOV = 38;                  // same lens as the videos
++const faceCam = new THREE.Vector3(0, 1, 5);   // only used by Character for its yaw -> exactly frontal
++
++const Plate: React.FC<{w: number; h: number; pxPerM: number; cx: number; cy: number; bg: string}> = ({w, h, pxPerM, cx, cy, bg}) => {
++  setCharTint(new THREE.Color(LOOK_CHAR_TINT.day));
++  setFaceLight('day', 0, sunOffset(LOOK_LIGHT.day.sunOff, 0));
++  const dist = (h / pxPerM) / (2 * Math.tan((FOV / 2) * Math.PI / 180));
++  return (
++    <AbsoluteFill style={{background: bg}}>
++      <ThreeCanvas width={w} height={h} flat gl={{antialias: true, alpha: true}} camera={{fov: FOV, near: 0.05, far: 50}}>
++        <Cam x={cx} y={cy} z={dist} />
++        <Character c={HOST} f={WAVE_FRAME} cam={faceCam} vel={null} />
++      </ThreeCanvas>
++    </AbsoluteFill>
++  );
++};
++const Pfp: React.FC = () => <Plate {...BRAND.pfp} />;
++const GreenScreen: React.FC = () => <Plate {...BRAND.green} />;
++
++export const BrandingRoot: React.FC = () => (<>
++  <Still id="Pfp" component={Pfp} width={BRAND.pfp.w} height={BRAND.pfp.h} />
++  <Still id="GreenScreen" component={GreenScreen} width={BRAND.green.w} height={BRAND.green.h} />
++</>);
+diff -ruN pa/src/branding/index.ts pb/src/branding/index.ts
+--- pa/src/branding/index.ts	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/branding/index.ts	2026-12-12 13:09:30.917574142 +0000
+@@ -0,0 +1,3 @@
++import {registerRoot} from 'remotion';
++import {BrandingRoot} from './Branding';
++registerRoot(BrandingRoot);
+diff -ruN pa/src/engine/camera/camera.ts pb/src/engine/camera/camera.ts
+--- pa/src/engine/camera/camera.ts	2026-12-12 13:09:30.887329756 +0000
++++ pb/src/engine/camera/camera.ts	2026-12-12 13:09:30.888494409 +0000
+@@ -8,7 +8,17 @@
+ //  - Handheld noise ~0 (reference measured 0.15-0.8 px rms @1080); short small kicks only on real hits.
+ import * as THREE from 'three';
+ 
+-export const ASPECT = 9 / 16;
++// Aspect: 9:16 (default, Shorts) or 16:9 (long-form). Switch with the env var REMOTION_ASPECT=16:9
++// (remotion.config.ts passes it into the bundle as __ASPECT__; the tsx checkers read process.env).
++declare const __ASPECT__: string | undefined;
++const ASPECT_ENV = typeof __ASPECT__ !== 'undefined' ? __ASPECT__ : (typeof process !== 'undefined' ? process.env?.REMOTION_ASPECT : undefined);
++export const WIDE = ASPECT_ENV === '16:9';
++export const ASPECT = WIDE ? 16 / 9 : 9 / 16;
++/** 16:9 framing: the rects below are written for 9:16 (x = fraction of frame WIDTH). Scaling x keeps a subject the same
++ *  fraction of frame HEIGHT in both formats. XS = single subjects, XSG = groups / gesture boxes (more room sideways).
++ *  Both are exactly 1 in 9:16, so Shorts behave as before. */
++export const XS = (9 / 16) / ASPECT;
++export const XSG = Math.min(1, XS * 1.9);
+ const D2R = Math.PI / 180;
+ import {shotAt, cl, type V3, TOTAL, oldF, realOf, span, shotEndReal, T, SHOT_REAL, END_REAL} from '../core/clock';
+ import {stage, velocities} from '../core/staging';
+@@ -122,7 +132,7 @@
+ const RECT_SINGLE_BIG: Partial<Record<Size, Rect>> = {FS: [-0.8, 0.8, -0.8, 0.7], WS: [-0.5, 0.5, -0.62, 0.1], EWS: [-0.3, 0.3, -0.5, -0.1]};
+ const RECT_GROUP: Record<Size, Rect> = {ECU: [-0.95, 0.95, -0.45, 0.85], CU: [-0.86, 0.86, -0.5, 0.8], MCU: [-0.76, 0.76, -0.45, 0.78], MS: [-0.66, 0.66, -0.6, 0.74],
+   FS: [-0.8, 0.8, -0.82, 0.72], WS: [-0.48, 0.48, -0.6, 0.3], EWS: [-0.3, 0.3, -0.45, 0.15]};
+-function rectFor(size: Size, single: boolean, k: number, sx = 0, sy = 0): Rect {
++function rectForP(size: Size, single: boolean, k: number, sx = 0, sy = 0): Rect {
+   let r: Rect;
+   if (single && SINGLE[size]) { const [hw, top] = SINGLE[size]!; r = [-hw, hw, top - 6, top]; }
+   else r = (single && RECT_SINGLE_BIG[size]) || RECT_GROUP[size];
+@@ -132,10 +142,16 @@
+ }
+ /** gesture framing (head + padded arm box, hips at the bottom edge for MCU) */
+ const ARMS: Partial<Record<Size, Rect>> = {CU: [-0.97, 0.97, -1.2, 0.9], MCU: [-0.96, 0.96, -1.0, 0.86], MS: [-0.9, 0.9, -0.66, 0.84], FS: [-0.7, 0.7, -0.35, 0.82]};
+-function rectArms(size: Size, k: number, sx = 0, sy = 0): Rect {
++function rectArmsP(size: Size, k: number, sx = 0, sy = 0): Rect {
+   const r = ARMS[size] ?? RECT_GROUP[size], cx = (r[0] + r[1]) / 2 + sx, cy = (r[2] + r[3]) / 2 + sy, hx = (r[1] - r[0]) / 2 * k, hy = (r[3] - r[2]) / 2 * k;
+   return [cx - hx, cx + hx, cy - hy, cy + hy];
+ }
++const scaleX = (r: Rect, m: number): Rect => [r[0] * m, r[1] * m, r[2], r[3]];
++function rectFor(size: Size, single: boolean, k: number, sx = 0, sy = 0): Rect {
++  const solo = single && !!(SINGLE[size] || RECT_SINGLE_BIG[size]);
++  return scaleX(rectForP(size, single, k, sx, sy), solo ? XS : XSG);
++}
++function rectArms(size: Size, k: number, sx = 0, sy = 0): Rect { return scaleX(rectArmsP(size, k, sx, sy), XSG); }
+ export type Basis = {fwd: THREE.Vector3; right: THREE.Vector3; up: THREE.Vector3};
+ export const basis = (az: number, el: number): Basis => {
+   const u = V(Math.sin(az * D2R) * Math.cos(el * D2R), Math.sin(el * D2R), Math.cos(az * D2R) * Math.cos(el * D2R));
+diff -ruN pa/src/engine/chars/charparts.ts pb/src/engine/chars/charparts.ts
+--- pa/src/engine/chars/charparts.ts	2026-12-12 13:09:30.892028497 +0000
++++ pb/src/engine/chars/charparts.ts	2026-12-12 13:09:30.893159439 +0000
+@@ -25,15 +25,15 @@
+ const LIMB = '#3a2a2c';                 // stick limbs (reference: dark sticks + ball hands)
+ const LIMB_INK = 0.0105;                // limb/hand/foot outline (was 9 mm)
+ 
+-export type Who = 'goldman' | 'woman' | 'man' | 'grandma' | 'youngman' | 'youngwoman' | 'shopper' | 'shopper2' | 'kid' | 'magee' | 'preacher' | 'rancher' | 'cop';
++export type Who = 'goldman' | 'woman' | 'man' | 'grandma' | 'youngman' | 'youngwoman' | 'shopper' | 'shopper2' | 'kid' | 'magee' | 'preacher' | 'rancher' | 'cop' | 'dandy';
+ export type View = 'front' | 'side' | 'back';
+-type HairStyle = 'part' | 'bob' | 'bun' | 'slick' | 'kid' | 'wave';
++type HairStyle = 'part' | 'bob' | 'bun' | 'slick' | 'kid' | 'wave' | 'locks';
+ type HatKind = 'fedora' | 'cloche' | 'cap' | 'boater';
+-type Outfit = 'suit' | 'vest' | 'overalls' | 'dress' | 'kid';
++type Outfit = 'suit' | 'vest' | 'overalls' | 'dress' | 'kid' | 'blazer';
+ export type Look = {
+   skin: string; hair: string; hairStyle: HairStyle; hat?: HatKind; hatCol?: string; hatBand?: string;
+   outfit: Outfit; main: string; second: string; accent: string; pants?: string; apron?: boolean; dots?: string; lace?: boolean;
+-  glasses?: boolean; mustache?: boolean; bigArms?: boolean; scale?: number; headK?: number; wide?: number; shoe?: string;
++  glasses?: boolean | 'rect'; mustache?: boolean; bigArms?: boolean; scale?: number; headK?: number; wide?: number; shoe?: string; vestCol?: string; legCol?: string; noEars?: boolean;
+ };
+ // 1930s Oklahoma cast, palette kept to the set's oranges / teals / creams
+ export const LOOKS: Record<Who, Look> = {
+@@ -50,6 +50,9 @@
+   preacher: {skin: '#f2d4b8', hair: '#2a2024', hairStyle: 'part', hat: 'fedora', hatCol: '#26242c', hatBand: '#4a4650', outfit: 'suit', main: '#2b2a33', second: '#f8f4ea', accent: '#f8f4ea', pants: '#24232a', shoe: '#1a1618'},
+   rancher: {skin: '#e2b48e', hair: '#6a4a2a', hairStyle: 'part', hat: 'fedora', hatCol: '#c89a5a', hatBand: '#6a3a1e', outfit: 'vest', main: '#8a5a32', second: '#e8d8b8', accent: '#b2391f', pants: '#4a5a7a', mustache: true, wide: 1.1, shoe: '#5a3a22'},
+   cop: {skin: '#f0d0b2', hair: '#2a1f1a', hairStyle: 'part', hat: 'cap', hatCol: '#26324e', outfit: 'suit', main: '#2e3c62', second: '#e8eaf0', accent: '#d8b040', pants: '#26324e', mustache: true, shoe: '#16161c'},
++  // HOST: dapper narrator - brown felt fedora, rectangular glasses, short dark hair like youngman (no ears drawn), tan blazer open over a burgundy cardigan vest,
++  // lavender shirt, dark tie + gold bar, burgundy-and-white pocket square, indigo jeans (leg sticks), tan suede shoes
++  dandy: {skin: '#f2d6bd', hair: '#3a2a22', hairStyle: 'slick', hat: 'fedora', hatCol: '#8a5f3c', hatBand: '#2e2018', outfit: 'blazer', main: '#c9a77e', second: '#b6b3cd', accent: '#4a2030', vestCol: '#6a1f35', pants: '#2b3452', legCol: '#2b3452', glasses: 'rect', noEars: true, shoe: '#c28f56'},
+ };
+ 
+ // ---------- SHAPE language per character (see review_shape/SHAPE_GUIDE.md) ----------
+@@ -71,6 +74,7 @@
+   preacher:   {w: 0.98, h: 1.0, jaw: -0.05, sq: 2.3, sk: 0.02, lean: -0.011, tilt: 0.0},     // narrowest ball, stiff
+   rancher:    {w: 1.05, h: 0.97, jaw: 0.14, sq: 2.45, sk: 0.03, lean: 0.018, tilt: 0.16},    // wide square jaw
+   cop:        {w: 1.03, h: 0.98, jaw: 0.1, sq: 2.35, sk: 0.0, lean: 0.0, tilt: 0.0},         // square jaw, upright
++  dandy:      {w: 0.99, h: 1.0, jaw: -0.02, sq: 2.2, sk: -0.03, lean: 0.012, tilt: 0.1},       // long-ish ball, fedora tipped to the right (3 asymmetry cues: shear + lean + tilt)
+ };
+ type Pt = [number, number];
+ /** filled brush stroke along a quadratic curve p0-c-p1 with width w0 -> wm (middle) -> w1 (pointed or blunt ends) */
+@@ -271,9 +275,9 @@
+ /** a limb segment hanging DOWN from its pivot (length len). kinds: arm / leg / bigU (strong upper arm) / bigF */
+ // SHAPE: limbs taper toward the extremity (thigh 32->28 mm, shin 28->23, upper arm 27->23, forearm 23->19); widths match at the joints
+ const LIMB_W: Record<string, [number, number]> = {leg: [0.032, 0.028], shin: [0.028, 0.023], arm: [0.027, 0.023], fore: [0.023, 0.019], bigU: [0.095, 0.08], bigF: [0.082, 0.062]};
+-export function limbTex(kind: 'arm' | 'fore' | 'leg' | 'shin' | 'bigU' | 'bigF', len: number, skin = '#f2d6bd'): InkFill {
++export function limbTex(kind: 'arm' | 'fore' | 'leg' | 'shin' | 'bigU' | 'bigF', len: number, skin = '#f2d6bd', legCol?: string): InkFill {
+   const [w, w1] = LIMB_W[kind];
+-  const col = kind === 'bigU' || kind === 'bigF' ? skin : LIMB;
++  const col = kind === 'bigU' || kind === 'bigF' ? skin : (legCol && (kind === 'leg' || kind === 'shin')) ? legCol : LIMB;   // HOST: jeans = coloured leg sticks (only when Look.legCol is set)
+   const ps: Prim[] = [{t: [0, 0, 0, len, w, w1]}];
+   if (kind === 'bigU') ps.push({e: [0.012, len * 0.45, 0.058, 0.08, 0]});   // biceps bulge
+   const t = primTex(`limb:${kind}:${len.toFixed(3)}:${col}`, ps, col, LIMB_INK, [-w, -w / 2, w + 0.06, len + w / 2]);
+@@ -331,6 +335,7 @@
+   const fr = side ? 0.1 : 0, bk = side ? 0.07 : 0;
+   switch (L.outfit) {
+     case 'suit': return {t: wt / 2, m: wb / 2 * 1.04, my: 0.6, b: wb / 2 * 0.95, us: 0.2, ub: 0.07, hem: 0.006, lean: ln, fr, bk};
++    case 'blazer': return {t: wt / 2, m: wb / 2 * 1.04, my: 0.6, b: wb / 2 * 0.97, us: 0.17, ub: 0.06, hem: 0.006, lean: ln, fr, bk};
+     case 'dress': return {t: wt / 2 * 0.88, m: wb / 2 * 0.98, my: 0.97, b: wb / 2, us: 0.24, ub: 0.03, hem: 0.016, lean: ln, fr: side ? 0.06 : 0, bk: side ? 0.05 : 0};
+     case 'overalls': return {t: wt / 2 * 1.04, m: wb / 2 * 1.05, my: 0.45, b: wb / 2 * 0.9, us: 0.17, ub: 0.14, hem: 0.004, lean: ln, fr: side ? 0.12 : 0, bk};
+     case 'vest': return {t: wt / 2 * 0.98, m: wb / 2 * 1.02, my: 0.58, b: wb / 2 * 0.9, us: 0.26, ub: 0.16, hem: 0.004, lean: ln, fr, bk};
+@@ -377,6 +382,35 @@
+         else for (const y of [top + 0.27, top + 0.36]) { g.beginPath(); g.arc(0.115, y, 0.01, 0, 7); fillInk(g, '#d9c9a8', 0.004); }
+         if (!side) { g.beginPath(); g.moveTo(-0.13, top + 0.16); g.lineTo(-0.095, top + 0.13); g.lineTo(-0.08, top + 0.16); g.closePath(); fillInk(g, '#f4ead6', 0.004); lineP([[-0.14, top + 0.163], [-0.07, top + 0.163]], 0.005); }
+       }
++    } else if (L.outfit === 'blazer') {
++      // HOST: tan blazer worn OPEN (the sack fill) over a V-neck cardigan vest, lavender shirt, dark tie + gold bar, pocket square.
++      // Shape grammar: no new parts - one extra family drawn inside the same body sack (suit trapezoid, firm shoulders).
++      band(bot - 0.055, bot + 0.1, L.pants!);                                   // jeans show under the jacket hem
++      if (back) {
++        lineP([[0, top + 0.06], [0, bot - 0.06]], 0.005, 'rgba(36,23,38,.45)');   // centre vent
++        g.beginPath(); g.ellipse(0, top + 0.01, 0.07, 0.035, 0, 0, Math.PI); g.fillStyle = L.second; g.fill();   // shirt collar
++      } else {
++        const cx = fx * 0.085, vw = side ? 0.05 : 0.1, vy = top + 0.3, tx = cx + (side ? 0.02 : 0);
++        // 1) lavender shirt V (behind everything)
++        g.beginPath(); g.moveTo(cx - (side ? 0.04 : 0.075), top + 0.015); g.lineTo(cx, vy); g.lineTo(cx + (side ? 0.07 : 0.075), top + 0.015); g.closePath(); fillInk(g, L.second, thin);
++        // 2) tie: knot + blade (the vest covers the lower end) + gold bar
++        g.beginPath(); g.moveTo(tx - 0.02, top + 0.035); g.lineTo(tx + 0.02, top + 0.035); g.lineTo(tx + 0.013, top + 0.062); g.lineTo(tx - 0.013, top + 0.062); g.closePath(); fillInk(g, L.accent, 0.006);
++        g.beginPath(); g.moveTo(tx - 0.013, top + 0.062); g.lineTo(tx - 0.026, top + 0.36); g.lineTo(tx + 0.026, top + 0.36); g.lineTo(tx + 0.013, top + 0.062); g.closePath(); fillInk(g, L.accent, 0.006);
++        lineP([[tx - 0.021, top + 0.19], [tx + 0.021, top + 0.19]], 0.016, INK); lineP([[tx - 0.019, top + 0.19], [tx + 0.019, top + 0.19]], 0.01, '#d8b040');   // tie bar
++        // 3) cardigan vest: V-neck panel with a pointed hem, over the tie end
++        g.beginPath(); g.moveTo(cx - vw, top + 0.015); g.lineTo(cx, vy); g.lineTo(cx + vw, top + 0.015); g.lineTo(cx + vw - 0.012, bot - 0.075); g.lineTo(cx, bot - 0.025); g.lineTo(cx - vw + 0.012, bot - 0.075); g.closePath(); fillInk(g, L.vestCol!, thin);
++        if (!side) { g.save(); g.beginPath(); g.rect(cx - vw, vy, vw * 2, 0.5); g.clip(); for (let x = -0.09; x < 0.1; x += 0.02) lineP([[cx + x, vy], [cx + x, bot - 0.03]], 0.003, 'rgba(36,23,38,.14)'); g.restore(); }   // knit ribbing
++        for (const y of [top + 0.37, top + 0.44, top + 0.51]) { g.beginPath(); g.arc(cx + (side ? 0.02 : 0), y, 0.0095, 0, 7); fillInk(g, '#3a1624', 0.004); }
++        // 4) blazer lapels flanking the vest (notch lapels, slightly darker tan) + the open front edges
++        for (const sg of side ? [-1] : [-1, 1]) {
++          const ex = cx + sg * (vw + 0.002), ox = cx + sg * (vw + 0.05);
++          g.beginPath(); g.moveTo(ox, top + 0.0); g.lineTo(ex, top + 0.012); g.lineTo(ex, top + 0.29); g.lineTo(cx + sg * (vw + 0.022), top + 0.2); g.lineTo(ox, top + 0.13); g.closePath(); fillInk(g, '#bb9a70', thin);
++        }
++        // 5) pocket square (wearer's left chest = screen right): burgundy with a white tip
++        if (!side) { g.beginPath(); g.moveTo(0.1, top + 0.285); g.lineTo(0.115, top + 0.23); g.lineTo(0.128, top + 0.257); g.lineTo(0.142, top + 0.227); g.lineTo(0.158, top + 0.285); g.closePath(); fillInk(g, '#6a2438', 0.005);
++          g.beginPath(); g.moveTo(0.115, top + 0.23); g.lineTo(0.128, top + 0.257); g.lineTo(0.142, top + 0.227); g.lineTo(0.13, top + 0.235); g.closePath(); g.fillStyle = '#f4ead6'; g.fill();
++          lineP([[0.092, top + 0.285], [0.166, top + 0.285]], 0.005); }
++      }
+     } else if (L.outfit === 'vest') {
+       // cream shirt, mustard sweater vest, bow tie, trousers
+       g.fillStyle = L.second; g.fillRect(-0.5, top - 0.1, 1, 0.8);
+@@ -459,7 +493,8 @@
+   const SC = 'rgba(36,23,38,.55)';   // SHAPE: strands are tapered brush strokes that follow the swoop
+   if (st === 'part' || st === 'slick' || st === 'kid') { brush(g, [-rx * 0.26, -ry * 0.86], [rx * 0.25, -ry * 0.82], [rx * 0.62, -ry * 0.48], 0.002, 0.009, 0.001, SC); brush(g, [-rx * 0.05, -ry * 1.0], [rx * 0.5, -ry * 0.92], [rx * 0.86, -ry * 0.55], 0.002, 0.007, 0.001, SC); }
+   if (st === 'slick') { g.beginPath(); g.moveTo(-rx * 0.5, -ry * 0.85); g.quadraticCurveTo(0, -ry * 1.05, rx * 0.5, -ry * 0.88); g.lineWidth = 0.012; g.strokeStyle = 'rgba(255,255,255,.35)'; g.stroke(); }
+-  if (st === 'bob' || st === 'wave' || st === 'bun') { brush(g, [rx * 0.22, -ry * 0.82], [-rx * 0.35, -ry * 0.75], [-rx * 0.85, -ry * 0.2], 0.002, 0.008, 0.001, SC); brush(g, [rx * 0.32, -ry * 0.8], [rx * 0.8, -ry * 0.7], [rx * 0.98, -ry * 0.15], 0.002, 0.007, 0.001, SC); }
++  if (st === 'locks') for (const sg of [-1, 1]) brush(g, [sg * rx * 0.95, ry * 0.08], [sg * rx * 1.02, ry * 0.3], [sg * rx * 0.97, ry * 0.58], 0.002, 0.007, 0.001, SC);   // HOST: gentle S-waves on the side locks
++  if (st === 'bob' || st === 'wave' || st === 'bun' || st === 'locks') { brush(g, [rx * 0.22, -ry * 0.82], [-rx * 0.35, -ry * 0.75], [-rx * 0.85, -ry * 0.2], 0.002, 0.008, 0.001, SC); brush(g, [rx * 0.32, -ry * 0.8], [rx * 0.8, -ry * 0.7], [rx * 0.98, -ry * 0.15], 0.002, 0.007, 0.001, SC); }
+   if (st === 'wave') { g.lineWidth = 0.007; for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * rx * 1.05, -ry * 0.1); g.quadraticCurveTo(s * rx * 0.92, ry * 0.05, s * rx * 1.08, ry * 0.2); g.quadraticCurveTo(s * rx * 1.2, ry * 0.32, s * rx * 1.0, ry * 0.45); g.stroke(); } }
+   if (st === 'kid') { for (const [x, a] of [[-0.3, -0.5], [0.0, 0], [0.32, 0.5]]) { g.save(); g.translate(rx * x, -ry * 1.04); g.rotate(a); g.beginPath(); g.moveTo(-0.025, 0.02); g.lineTo(0.0, -0.05); g.lineTo(0.025, 0.02); g.closePath(); fillInk(g, col, 0.009); g.restore(); } }
+ }
+@@ -473,6 +508,15 @@
+     g.quadraticCurveTo(rx * 0.84, -ry * 0.05, rx * 0.6, -ry * 0.48); g.lineTo(rx * 0.28, -ry * 0.74);   // SHAPE: side part notch + swept bang
+     g.quadraticCurveTo(-rx * 0.1, -ry * 0.36, -rx * 0.68, -ry * 0.28); g.quadraticCurveTo(-rx * 0.86, -ry * 0.05, -rx * 0.8, ry * 0.46);
+     g.quadraticCurveTo(-rx * 0.98, ry * 0.6, -rx * 1.24, ry * 0.66); g.lineTo(-rx * 1.14, ry * 0.5);
++  } else if (st === 'locks') {
++    // HOST: chin-length wavy hair for a man under a hat - side curtains that hug the head (no outward flick), pointed tips that curl in
++    g.moveTo(-rx * 1.1, ry * 0.52); g.quadraticCurveTo(-rx * 1.16, ry * 0.1, -rx * 1.06, -ry * 0.25);
++    g.ellipse(0, -ry * 0.1, rx * 1.08, ry * 1.02, 0, Math.PI * 1.03, Math.PI * 1.97);
++    g.quadraticCurveTo(rx * 1.16, ry * 0.1, rx * 1.1, ry * 0.52); g.quadraticCurveTo(rx * 1.14, ry * 0.7, rx * 0.96, ry * 0.76);
++    g.quadraticCurveTo(rx * 0.86, ry * 0.6, rx * 0.84, ry * 0.4); g.quadraticCurveTo(rx * 0.86, -ry * 0.05, rx * 0.66, -ry * 0.42);
++    g.lineTo(rx * 0.3, -ry * 0.6); g.quadraticCurveTo(-rx * 0.1, -ry * 0.4, -rx * 0.66, -ry * 0.38);
++    g.quadraticCurveTo(-rx * 0.86, -ry * 0.05, -rx * 0.84, ry * 0.4); g.quadraticCurveTo(-rx * 0.86, ry * 0.6, -rx * 0.96, ry * 0.76);
++    g.quadraticCurveTo(-rx * 1.14, ry * 0.7, -rx * 1.1, ry * 0.52);
+   } else if (st === 'bun') {
+     g.moveTo(-rx * 1.0, -ry * 0.02); g.ellipse(0, -ry * 0.06, rx * 1.04, ry * 1.0, 0, Math.PI * 1.0, Math.PI * 2.0);
+     g.quadraticCurveTo(rx * 0.95, -ry * 0.5, rx * 0.45, -ry * 0.55); g.quadraticCurveTo(rx * 0.12, -ry * 0.6, 0, -ry * 0.78);
+@@ -496,14 +540,14 @@
+ function hairSideBack(g: G, L: Look, rx: number, ry: number, view: View) {
+   const P = () => {
+     if (view === 'back') {
+-      if (L.hairStyle === 'bob' || L.hairStyle === 'wave') { g.moveTo(-rx * 1.14, ry * 0.5); g.ellipse(0, -ry * 0.08, rx * 1.12, ry * 1.04, 0, Math.PI * 0.85, Math.PI * 2.15); g.lineTo(rx * 0.5, ry * 0.42); g.lineTo(0, ry * 0.56); g.lineTo(-rx * 0.5, ry * 0.42); g.closePath(); }
++      if (L.hairStyle === 'bob' || L.hairStyle === 'wave' || L.hairStyle === 'locks') { g.moveTo(-rx * 1.14, ry * 0.5); g.ellipse(0, -ry * 0.08, rx * 1.12, ry * 1.04, 0, Math.PI * 0.85, Math.PI * 2.15); g.lineTo(rx * 0.5, ry * 0.42); g.lineTo(0, ry * 0.56); g.lineTo(-rx * 0.5, ry * 0.42); g.closePath(); }
+       else { // FACES: RC back of head = white ball under a dark hair CAP: lower edge at ear height with a pointed nape, crown whorl
+         const lo = L.hat ? 0.36 : 0.4;   // rounded hairline below the equator, short point at the nape (no up-notch -> no "mask")
+         g.moveTo(-rx * 1.0, ry * lo); g.ellipse(0, -ry * 0.04, rx * 1.04, ry * 1.0, 0, Math.PI * 0.97, Math.PI * 2.03);
+         g.quadraticCurveTo(rx * 0.6, ry * (lo + 0.24), rx * 0.12, ry * (lo + 0.3)); g.lineTo(0, ry * (lo + 0.38)); g.lineTo(-rx * 0.12, ry * (lo + 0.3));
+         g.quadraticCurveTo(-rx * 0.6, ry * (lo + 0.24), -rx * 1.0, ry * lo); }
+     } else {
+-      const long = L.hairStyle === 'bob' || L.hairStyle === 'wave';
++      const long = L.hairStyle === 'bob' || L.hairStyle === 'wave' || L.hairStyle === 'locks';
+       g.moveTo(rx * 0.55, -ry * 0.82);
+       g.quadraticCurveTo(rx * 0.1, -ry * 0.45, -rx * 0.12, -ry * 0.2);
+       g.quadraticCurveTo(-rx * 0.3, long ? ry * 0.3 : ry * 0.05, long ? -rx * 0.3 : -rx * 0.45, long ? ry * 0.7 : ry * 0.6);
+@@ -532,8 +576,8 @@
+     g.beginPath(); P(); inkS(g);
+     if (view === 'front') hairFront(g, L, rx, ry);
+     else hairSideBack(g, L, rx, ry, view);
+-    if (view === 'side') { g.beginPath(); ell(g, -rx * 0.18, ry * 0.12, 0.03 * k, 0.042 * k); fillInk(g, L.skin, 0.009); g.beginPath(); g.arc(-rx * 0.18, ry * 0.12, 0.016 * k, -1.2, 1.2); g.lineWidth = 0.005; g.stroke(); }
+-    if (view === 'back' && L.hairStyle !== 'bob' && L.hairStyle !== 'wave') for (const sx of [-1, 1]) { g.beginPath(); ell(g, sx * rx * 1.0, ry * 0.12, 0.028 * k, 0.04 * k); fillInk(g, FACE, 0.009); }   // FACES: ears = "back of the head" cue
++    if (view === 'side' && !L.noEars) { g.beginPath(); ell(g, -rx * 0.18, ry * 0.12, 0.03 * k, 0.042 * k); fillInk(g, L.skin, 0.009); g.beginPath(); g.arc(-rx * 0.18, ry * 0.12, 0.016 * k, -1.2, 1.2); g.lineWidth = 0.005; g.stroke(); }
++    if (view === 'back' && L.hairStyle !== 'bob' && L.hairStyle !== 'wave' && L.hairStyle !== 'locks' && !L.noEars) for (const sx of [-1, 1]) { g.beginPath(); ell(g, sx * rx * 1.0, ry * 0.12, 0.028 * k, 0.04 * k); fillInk(g, FACE, 0.009); }   // FACES: ears = "back of the head" cue
+     if (view === 'back') { g.beginPath(); g.moveTo(-0.05, ry * 0.86); g.quadraticCurveTo(0, ry * 0.68, 0.05, ry * 0.75); g.lineWidth = 0.005; g.strokeStyle = 'rgba(36,23,38,.4)'; g.stroke(); }
+   });
+ }
+@@ -711,7 +755,12 @@
+     g.fillStyle = 'rgba(232,110,100,.14)'; for (const s of [-1, 1]) { g.beginPath(); ell(g, s * 0.128, 0.058, 0.03, 0.018); g.fill(); }
+     if (L.mustache) { const P = () => { g.moveTo(0, 0.045); g.bezierCurveTo(-0.02, 0.03, -0.065, 0.03, -0.07, 0.065); g.quadraticCurveTo(-0.035, 0.062, 0, 0.07); g.quadraticCurveTo(0.035, 0.062, 0.07, 0.065); g.bezierCurveTo(0.065, 0.03, 0.02, 0.03, 0, 0.045); g.closePath(); };
+       g.beginPath(); P(); fillInk(g, L.hair === '#dedbe4' ? '#bfbac6' : L.hair, 0.007); }
+-    if (L.glasses) { for (const s of [-1, 1]) { g.beginPath(); g.arc(s * EX, 0.006, 0.043, 0, 7); g.lineWidth = 0.0075; g.strokeStyle = INK; g.stroke(); g.fillStyle = 'rgba(255,255,255,.12)'; g.fill(); }
++    if (L.glasses === 'rect') { // HOST: rectangular frames = rounded rectangles + a straight bridge (a variant of the round pair, no extra part)
++      for (const s of [-1, 1]) { const x0 = s * EX - 0.042, x1 = s * EX + 0.042, y0 = -0.026, y1 = 0.036, r = 0.012;
++        g.beginPath(); g.moveTo(x0 + r, y0); g.lineTo(x1 - r, y0); g.quadraticCurveTo(x1, y0, x1, y0 + r); g.lineTo(x1, y1 - r); g.quadraticCurveTo(x1, y1, x1 - r, y1); g.lineTo(x0 + r, y1); g.quadraticCurveTo(x0, y1, x0, y1 - r); g.lineTo(x0, y0 + r); g.quadraticCurveTo(x0, y0, x0 + r, y0); g.closePath();
++        g.lineWidth = 0.0075; g.strokeStyle = INK; g.stroke(); g.fillStyle = 'rgba(255,255,255,.12)'; g.fill(); }
++      g.beginPath(); g.moveTo(-EX + 0.042, -0.012); g.lineTo(EX - 0.042, -0.012); g.lineWidth = 0.0065; g.strokeStyle = INK; g.stroke();
++    } else if (L.glasses) { for (const s of [-1, 1]) { g.beginPath(); g.arc(s * EX, 0.006, 0.043, 0, 7); g.lineWidth = 0.0075; g.strokeStyle = INK; g.stroke(); g.fillStyle = 'rgba(255,255,255,.12)'; g.fill(); }
+       g.beginPath(); g.moveTo(-EX + 0.043, 0.001); g.quadraticCurveTo(0, -0.011, EX - 0.043, 0.001); g.lineWidth = 0.0065; g.stroke(); }
+   });
+ }
+diff -ruN pa/src/engine/chars/rig.tsx pb/src/engine/chars/rig.tsx
+--- pa/src/engine/chars/rig.tsx	2026-12-12 13:09:30.896557968 +0000
++++ pb/src/engine/chars/rig.tsx	2026-12-12 13:09:30.897964246 +0000
+@@ -8,13 +8,15 @@
+ 
+ type V3 = [number, number, number];
+ export type ActName = 'idle' | 'walk' | 'talk' | 'push' | 'point' | 'cross' | 'flex' | 'shrug' | 'slump' | 'bounce' | 'cheer' | 'tired' | 'tiredWalk'
+-  | 'wink' | 'lookSide' | 'think' | 'present' | 'proud' | 'eureka' | 'pull' | 'wave';
++  | 'wink' | 'lookSide' | 'think' | 'present' | 'proud' | 'eureka' | 'pull' | 'wave' | 'waveChest';
+ export type PersonP = {
+   who: Who; p: V3; act?: ActName; expr?: Expr;
+   from?: {act: ActName; expr?: Expr}; k?: number;     // cross-fade from a previous action (k: 0 = from, 1 = act)
+   lf?: number;                                         // frames since `act` started (pop-in gestures)
+   talk?: boolean; view?: View | 'auto'; dir?: 1 | -1; look?: number; turn?: number; pace?: number; seed?: number;
+   basket?: boolean; sweat?: boolean; pointUp?: boolean;
++  /** BRANDING: no contact-shadow blob under the feet (chroma-key stills) */
++  noShadow?: boolean;
+   /** seated on a chair (front: thighs foreshortened; side: thighs forward), hip at ~0.5 m */
+   sit?: boolean;
+   /** background extra (culled far from camera) / sitting inside a car (checker: exempt from person-car overlap) */
+@@ -235,6 +237,8 @@
+     return p;
+   },
+   wave: (c) => { const p = idle(c), e = backOut(c.lf / 8); p.aR = blendArm(p.aR, [2.3, 0.35 + 0.4 * Math.sin(c.f * 0.55), 0], e); p.hR = 'open'; p.hd = 0.05; return p; },
++  // BRANDING: low friendly wave - upper arm out and slightly down, forearm up beside the chest (hand stays near chest height, inside a circular avatar crop)
++  waveChest: (c) => { const p = idle(c), e = backOut(c.lf / 8); p.aR = blendArm(p.aR, [1.0, 1.5 + 0.3 * Math.sin(c.f * 0.55), 0], e); p.hR = 'open'; p.hd = 0.05; return p; },
+ };
+ function blendArm(a: Arm, b: Arm, k: number): Arm { return [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)]; }
+ 
+@@ -369,7 +373,7 @@
+   const p = computePose(c, f, view, dir, cam);
+   const side = view === 'side', back = view === 'back', sg = side ? 1 : -1, Z = ZT[view];
+   // ---- textures (cached)
+-  const thigh = limbTex('leg', SK.T), shin = limbTex('shin', SK.S),   /* SHAPE: tapered lower segments */ foot = footTex(side ? 'side' : 'front', L.shoe ?? '#2a1d1a', L.outfit === 'dress');
++  const thigh = limbTex('leg', SK.T, undefined, L.legCol), shin = limbTex('shin', SK.S, undefined, L.legCol),   /* SHAPE: tapered lower segments */ foot = footTex(side ? 'side' : 'front', L.shoe ?? '#2a1d1a', L.outfit === 'dress');
+   const ua = limbTex(big ? 'bigU' : 'arm', SK.UA, FACE), fa = limbTex(big ? 'bigF' : 'fore', SK.FA, FACE);
+   const ex = EXPR[p.expr], eyeK = p.blink && ex.e !== 'closed' && ex.e !== 'happy' ? (ex.e === 'wink' ? 'wink' : 'blink') : ex.e;
+   // ---- ground solve: the lower foot stays on the floor
+@@ -404,7 +408,7 @@
+   const drip = (f * 0.004) % 0.09;
+   return (
+     <group position={c.p} rotation={[0, yaw, 0]}>
+-      <mesh geometry={blobGeo} material={blobMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.006, 0]} scale={[0.27 * S, 0.15 * S, 1]} />
++      {!c.noShadow && <mesh geometry={blobGeo} material={blobMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.006, 0]} scale={[0.27 * S, 0.15 * S, 1]} />}
+       <group scale={[dir * S / Math.sqrt(p.sq), S * p.sq, S]}>
+         <group position={[0, hipY, 0]}>
+           {leg(p.lL, sg, hipx[0], Z.lL, side)}
+diff -ruN pa/src/engine/chars_full/charparts.ts pb/src/engine/chars_full/charparts.ts
+--- pa/src/engine/chars_full/charparts.ts	2026-12-12 13:09:30.901512505 +0000
++++ pb/src/engine/chars_full/charparts.ts	2026-12-12 13:09:30.902600300 +0000
+@@ -25,15 +25,15 @@
+ const LIMB = '#3a2a2c';                 // stick limbs (reference: dark sticks + ball hands)
+ const LIMB_INK = 0.0105;                // limb/hand/foot outline (was 9 mm)
+ 
+-export type Who = 'goldman' | 'woman' | 'man' | 'grandma' | 'youngman' | 'youngwoman' | 'shopper' | 'shopper2' | 'kid' | 'magee' | 'preacher' | 'rancher' | 'cop';
++export type Who = 'goldman' | 'woman' | 'man' | 'grandma' | 'youngman' | 'youngwoman' | 'shopper' | 'shopper2' | 'kid' | 'magee' | 'preacher' | 'rancher' | 'cop' | 'dandy';
+ export type View = 'front' | 'side' | 'back';
+-type HairStyle = 'part' | 'bob' | 'bun' | 'slick' | 'kid' | 'wave';
++type HairStyle = 'part' | 'bob' | 'bun' | 'slick' | 'kid' | 'wave' | 'locks';
+ type HatKind = 'fedora' | 'cloche' | 'cap' | 'boater';
+-type Outfit = 'suit' | 'vest' | 'overalls' | 'dress' | 'kid';
++type Outfit = 'suit' | 'vest' | 'overalls' | 'dress' | 'kid' | 'blazer';
+ export type Look = {
+   skin: string; hair: string; hairStyle: HairStyle; hat?: HatKind; hatCol?: string; hatBand?: string;
+   outfit: Outfit; main: string; second: string; accent: string; pants?: string; apron?: boolean; dots?: string; lace?: boolean;
+-  glasses?: boolean; mustache?: boolean; bigArms?: boolean; scale?: number; headK?: number; wide?: number; shoe?: string;
++  glasses?: boolean | 'rect'; mustache?: boolean; bigArms?: boolean; scale?: number; headK?: number; wide?: number; shoe?: string; vestCol?: string; legCol?: string; noEars?: boolean;
+ };
+ // 1930s Oklahoma cast, palette kept to the set's oranges / teals / creams
+ export const LOOKS: Record<Who, Look> = {
+@@ -50,6 +50,9 @@
+   preacher: {skin: '#f2d4b8', hair: '#2a2024', hairStyle: 'part', hat: 'fedora', hatCol: '#26242c', hatBand: '#4a4650', outfit: 'suit', main: '#2b2a33', second: '#f8f4ea', accent: '#f8f4ea', pants: '#24232a', shoe: '#1a1618'},
+   rancher: {skin: '#e2b48e', hair: '#6a4a2a', hairStyle: 'part', hat: 'fedora', hatCol: '#c89a5a', hatBand: '#6a3a1e', outfit: 'vest', main: '#8a5a32', second: '#e8d8b8', accent: '#b2391f', pants: '#4a5a7a', mustache: true, wide: 1.1, shoe: '#5a3a22'},
+   cop: {skin: '#f0d0b2', hair: '#2a1f1a', hairStyle: 'part', hat: 'cap', hatCol: '#26324e', outfit: 'suit', main: '#2e3c62', second: '#e8eaf0', accent: '#d8b040', pants: '#26324e', mustache: true, shoe: '#16161c'},
++  // HOST: dapper narrator - brown felt fedora, rectangular glasses, short dark hair like youngman (no ears drawn), tan blazer open over a burgundy cardigan vest,
++  // lavender shirt, dark tie + gold bar, burgundy-and-white pocket square, indigo jeans (leg sticks), tan suede shoes
++  dandy: {skin: '#f2d6bd', hair: '#3a2a22', hairStyle: 'slick', hat: 'fedora', hatCol: '#8a5f3c', hatBand: '#2e2018', outfit: 'blazer', main: '#c9a77e', second: '#b6b3cd', accent: '#4a2030', vestCol: '#6a1f35', pants: '#2b3452', legCol: '#2b3452', glasses: 'rect', noEars: true, shoe: '#c28f56'},
+ };
+ 
+ // ---------- SHAPE language per character (see review_shape/SHAPE_GUIDE.md) ----------
+@@ -71,6 +74,7 @@
+   preacher:   {w: 0.98, h: 1.0, jaw: -0.05, sq: 2.3, sk: 0.02, lean: -0.011, tilt: 0.0},     // narrowest ball, stiff
+   rancher:    {w: 1.05, h: 0.97, jaw: 0.14, sq: 2.45, sk: 0.03, lean: 0.018, tilt: 0.16},    // wide square jaw
+   cop:        {w: 1.03, h: 0.98, jaw: 0.1, sq: 2.35, sk: 0.0, lean: 0.0, tilt: 0.0},         // square jaw, upright
++  dandy:      {w: 0.99, h: 1.0, jaw: -0.02, sq: 2.2, sk: -0.03, lean: 0.012, tilt: 0.1},       // long-ish ball, fedora tipped to the right (3 asymmetry cues: shear + lean + tilt)
+ };
+ type Pt = [number, number];
+ /** filled brush stroke along a quadratic curve p0-c-p1 with width w0 -> wm (middle) -> w1 (pointed or blunt ends) */
+@@ -312,9 +316,9 @@
+ /** a limb segment hanging DOWN from its pivot (length len). kinds: arm / leg / bigU (strong upper arm) / bigF */
+ // SHAPE: limbs taper toward the extremity (thigh 32->28 mm, shin 28->23, upper arm 27->23, forearm 23->19); widths match at the joints
+ const LIMB_W: Record<string, [number, number]> = {leg: [0.032, 0.028], shin: [0.028, 0.023], arm: [0.027, 0.023], fore: [0.023, 0.019], bigU: [0.095, 0.08], bigF: [0.082, 0.062]};
+-export function limbTex(kind: 'arm' | 'fore' | 'leg' | 'shin' | 'bigU' | 'bigF', len: number, skin = '#f2d6bd'): InkFill {
++export function limbTex(kind: 'arm' | 'fore' | 'leg' | 'shin' | 'bigU' | 'bigF', len: number, skin = '#f2d6bd', legCol?: string): InkFill {
+   const [w, w1] = LIMB_W[kind];
+-  const col = kind === 'bigU' || kind === 'bigF' ? skin : LIMB;
++  const col = kind === 'bigU' || kind === 'bigF' ? skin : (legCol && (kind === 'leg' || kind === 'shin')) ? legCol : LIMB;   // HOST: jeans = coloured leg sticks (only when Look.legCol is set)
+   const ps: Prim[] = [{t: [0, 0, 0, len, w, w1]}];
+   if (kind === 'bigU') ps.push({e: [0.012, len * 0.45, 0.058, 0.08, 0]});   // biceps bulge
+   const t = primTex(`limb:${kind}:${len.toFixed(3)}:${col}`, ps, col, LIMB_INK, [-w, -w / 2, w + 0.06, len + w / 2], 900, false);   // LINE-AGENT: uniform stick ink
+@@ -372,6 +376,7 @@
+   const fr = side ? 0.1 : 0, bk = side ? 0.07 : 0;
+   switch (L.outfit) {
+     case 'suit': return {t: wt / 2, m: wb / 2 * 1.04, my: 0.6, b: wb / 2 * 0.95, us: 0.2, ub: 0.07, hem: 0.006, lean: ln, fr, bk};
++    case 'blazer': return {t: wt / 2, m: wb / 2 * 1.04, my: 0.6, b: wb / 2 * 0.97, us: 0.17, ub: 0.06, hem: 0.006, lean: ln, fr, bk};
+     case 'dress': return {t: wt / 2 * 0.88, m: wb / 2 * 0.98, my: 0.97, b: wb / 2, us: 0.24, ub: 0.03, hem: 0.016, lean: ln, fr: side ? 0.06 : 0, bk: side ? 0.05 : 0};
+     case 'overalls': return {t: wt / 2 * 1.04, m: wb / 2 * 1.05, my: 0.45, b: wb / 2 * 0.9, us: 0.17, ub: 0.14, hem: 0.004, lean: ln, fr: side ? 0.12 : 0, bk};
+     case 'vest': return {t: wt / 2 * 0.98, m: wb / 2 * 1.02, my: 0.58, b: wb / 2 * 0.9, us: 0.26, ub: 0.16, hem: 0.004, lean: ln, fr, bk};
+@@ -418,6 +423,35 @@
+         else for (const y of [top + 0.27, top + 0.36]) { g.beginPath(); g.arc(0.115, y, 0.01, 0, 7); fillInk(g, '#d9c9a8', 0.004); }
+         if (!side) { g.beginPath(); g.moveTo(-0.13, top + 0.16); g.lineTo(-0.095, top + 0.13); g.lineTo(-0.08, top + 0.16); g.closePath(); fillInk(g, '#f4ead6', 0.004); lineP([[-0.14, top + 0.163], [-0.07, top + 0.163]], 0.005); }
+       }
++    } else if (L.outfit === 'blazer') {
++      // HOST: tan blazer worn OPEN (the sack fill) over a V-neck cardigan vest, lavender shirt, dark tie + gold bar, pocket square.
++      // Shape grammar: no new parts - one extra family drawn inside the same body sack (suit trapezoid, firm shoulders).
++      band(bot - 0.055, bot + 0.1, L.pants!);                                   // jeans show under the jacket hem
++      if (back) {
++        lineP([[0, top + 0.06], [0, bot - 0.06]], 0.005, 'rgba(36,23,38,.45)');   // centre vent
++        g.beginPath(); g.ellipse(0, top + 0.01, 0.07, 0.035, 0, 0, Math.PI); g.fillStyle = L.second; g.fill();   // shirt collar
++      } else {
++        const cx = fx * 0.085, vw = side ? 0.05 : 0.1, vy = top + 0.3, tx = cx + (side ? 0.02 : 0);
++        // 1) lavender shirt V (behind everything)
++        g.beginPath(); g.moveTo(cx - (side ? 0.04 : 0.075), top + 0.015); g.lineTo(cx, vy); g.lineTo(cx + (side ? 0.07 : 0.075), top + 0.015); g.closePath(); fillInk(g, L.second, thin);
++        // 2) tie: knot + blade (the vest covers the lower end) + gold bar
++        g.beginPath(); g.moveTo(tx - 0.02, top + 0.035); g.lineTo(tx + 0.02, top + 0.035); g.lineTo(tx + 0.013, top + 0.062); g.lineTo(tx - 0.013, top + 0.062); g.closePath(); fillInk(g, L.accent, 0.006);
++        g.beginPath(); g.moveTo(tx - 0.013, top + 0.062); g.lineTo(tx - 0.026, top + 0.36); g.lineTo(tx + 0.026, top + 0.36); g.lineTo(tx + 0.013, top + 0.062); g.closePath(); fillInk(g, L.accent, 0.006);
++        lineP([[tx - 0.021, top + 0.19], [tx + 0.021, top + 0.19]], 0.016, INK); lineP([[tx - 0.019, top + 0.19], [tx + 0.019, top + 0.19]], 0.01, '#d8b040');   // tie bar
++        // 3) cardigan vest: V-neck panel with a pointed hem, over the tie end
++        g.beginPath(); g.moveTo(cx - vw, top + 0.015); g.lineTo(cx, vy); g.lineTo(cx + vw, top + 0.015); g.lineTo(cx + vw - 0.012, bot - 0.075); g.lineTo(cx, bot - 0.025); g.lineTo(cx - vw + 0.012, bot - 0.075); g.closePath(); fillInk(g, L.vestCol!, thin);
++        if (!side) { g.save(); g.beginPath(); g.rect(cx - vw, vy, vw * 2, 0.5); g.clip(); for (let x = -0.09; x < 0.1; x += 0.02) lineP([[cx + x, vy], [cx + x, bot - 0.03]], 0.003, 'rgba(36,23,38,.14)'); g.restore(); }   // knit ribbing
++        for (const y of [top + 0.37, top + 0.44, top + 0.51]) { g.beginPath(); g.arc(cx + (side ? 0.02 : 0), y, 0.0095, 0, 7); fillInk(g, '#3a1624', 0.004); }
++        // 4) blazer lapels flanking the vest (notch lapels, slightly darker tan) + the open front edges
++        for (const sg of side ? [-1] : [-1, 1]) {
++          const ex = cx + sg * (vw + 0.002), ox = cx + sg * (vw + 0.05);
++          g.beginPath(); g.moveTo(ox, top + 0.0); g.lineTo(ex, top + 0.012); g.lineTo(ex, top + 0.29); g.lineTo(cx + sg * (vw + 0.022), top + 0.2); g.lineTo(ox, top + 0.13); g.closePath(); fillInk(g, '#bb9a70', thin);
++        }
++        // 5) pocket square (wearer's left chest = screen right): burgundy with a white tip
++        if (!side) { g.beginPath(); g.moveTo(0.1, top + 0.285); g.lineTo(0.115, top + 0.23); g.lineTo(0.128, top + 0.257); g.lineTo(0.142, top + 0.227); g.lineTo(0.158, top + 0.285); g.closePath(); fillInk(g, '#6a2438', 0.005);
++          g.beginPath(); g.moveTo(0.115, top + 0.23); g.lineTo(0.128, top + 0.257); g.lineTo(0.142, top + 0.227); g.lineTo(0.13, top + 0.235); g.closePath(); g.fillStyle = '#f4ead6'; g.fill();
++          lineP([[0.092, top + 0.285], [0.166, top + 0.285]], 0.005); }
++      }
+     } else if (L.outfit === 'vest') {
+       // cream shirt, mustard sweater vest, bow tie, trousers
+       g.fillStyle = L.second; g.fillRect(-0.5, top - 0.1, 1, 0.8);
+@@ -500,7 +534,8 @@
+   const SC = 'rgba(36,23,38,.55)';   // SHAPE: strands are tapered brush strokes that follow the swoop
+   if (st === 'part' || st === 'slick' || st === 'kid') { brush(g, [-rx * 0.26, -ry * 0.86], [rx * 0.25, -ry * 0.82], [rx * 0.62, -ry * 0.48], 0.002, 0.009, 0.001, SC); brush(g, [-rx * 0.05, -ry * 1.0], [rx * 0.5, -ry * 0.92], [rx * 0.86, -ry * 0.55], 0.002, 0.007, 0.001, SC); }
+   if (st === 'slick') { g.beginPath(); g.moveTo(-rx * 0.5, -ry * 0.85); g.quadraticCurveTo(0, -ry * 1.05, rx * 0.5, -ry * 0.88); g.lineWidth = 0.012; g.strokeStyle = 'rgba(255,255,255,.35)'; g.stroke(); }
+-  if (st === 'bob' || st === 'wave' || st === 'bun') { brush(g, [rx * 0.22, -ry * 0.82], [-rx * 0.35, -ry * 0.75], [-rx * 0.85, -ry * 0.2], 0.002, 0.008, 0.001, SC); brush(g, [rx * 0.32, -ry * 0.8], [rx * 0.8, -ry * 0.7], [rx * 0.98, -ry * 0.15], 0.002, 0.007, 0.001, SC); }
++  if (st === 'locks') for (const sg of [-1, 1]) brush(g, [sg * rx * 0.95, ry * 0.08], [sg * rx * 1.02, ry * 0.3], [sg * rx * 0.97, ry * 0.58], 0.002, 0.007, 0.001, SC);   // HOST: gentle S-waves on the side locks
++  if (st === 'bob' || st === 'wave' || st === 'bun' || st === 'locks') { brush(g, [rx * 0.22, -ry * 0.82], [-rx * 0.35, -ry * 0.75], [-rx * 0.85, -ry * 0.2], 0.002, 0.008, 0.001, SC); brush(g, [rx * 0.32, -ry * 0.8], [rx * 0.8, -ry * 0.7], [rx * 0.98, -ry * 0.15], 0.002, 0.007, 0.001, SC); }
+   if (st === 'wave') { g.lineWidth = 0.007; for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * rx * 1.05, -ry * 0.1); g.quadraticCurveTo(s * rx * 0.92, ry * 0.05, s * rx * 1.08, ry * 0.2); g.quadraticCurveTo(s * rx * 1.2, ry * 0.32, s * rx * 1.0, ry * 0.45); g.stroke(); } }
+   if (st === 'kid') { for (const [x, a] of [[-0.3, -0.5], [0.0, 0], [0.32, 0.5]]) { g.save(); g.translate(rx * x, -ry * 1.04); g.rotate(a); g.beginPath(); g.moveTo(-0.025, 0.02); g.lineTo(0.0, -0.05); g.lineTo(0.025, 0.02); g.closePath(); fillInk(g, col, 0.009); g.restore(); } }
+ }
+@@ -514,6 +549,15 @@
+     g.quadraticCurveTo(rx * 0.84, -ry * 0.05, rx * 0.6, -ry * 0.48); g.lineTo(rx * 0.28, -ry * 0.74);   // SHAPE: side part notch + swept bang
+     g.quadraticCurveTo(-rx * 0.1, -ry * 0.36, -rx * 0.68, -ry * 0.28); g.quadraticCurveTo(-rx * 0.86, -ry * 0.05, -rx * 0.8, ry * 0.46);
+     g.quadraticCurveTo(-rx * 0.98, ry * 0.6, -rx * 1.24, ry * 0.66); g.lineTo(-rx * 1.14, ry * 0.5);
++  } else if (st === 'locks') {
++    // HOST: chin-length wavy hair for a man under a hat - side curtains that hug the head (no outward flick), pointed tips that curl in
++    g.moveTo(-rx * 1.1, ry * 0.52); g.quadraticCurveTo(-rx * 1.16, ry * 0.1, -rx * 1.06, -ry * 0.25);
++    g.ellipse(0, -ry * 0.1, rx * 1.08, ry * 1.02, 0, Math.PI * 1.03, Math.PI * 1.97);
++    g.quadraticCurveTo(rx * 1.16, ry * 0.1, rx * 1.1, ry * 0.52); g.quadraticCurveTo(rx * 1.14, ry * 0.7, rx * 0.96, ry * 0.76);
++    g.quadraticCurveTo(rx * 0.86, ry * 0.6, rx * 0.84, ry * 0.4); g.quadraticCurveTo(rx * 0.86, -ry * 0.05, rx * 0.66, -ry * 0.42);
++    g.lineTo(rx * 0.3, -ry * 0.6); g.quadraticCurveTo(-rx * 0.1, -ry * 0.4, -rx * 0.66, -ry * 0.38);
++    g.quadraticCurveTo(-rx * 0.86, -ry * 0.05, -rx * 0.84, ry * 0.4); g.quadraticCurveTo(-rx * 0.86, ry * 0.6, -rx * 0.96, ry * 0.76);
++    g.quadraticCurveTo(-rx * 1.14, ry * 0.7, -rx * 1.1, ry * 0.52);
+   } else if (st === 'bun') {
+     g.moveTo(-rx * 1.0, -ry * 0.02); g.ellipse(0, -ry * 0.06, rx * 1.04, ry * 1.0, 0, Math.PI * 1.0, Math.PI * 2.0);
+     g.quadraticCurveTo(rx * 0.95, -ry * 0.5, rx * 0.45, -ry * 0.55); g.quadraticCurveTo(rx * 0.12, -ry * 0.6, 0, -ry * 0.78);
+@@ -537,14 +581,14 @@
+ function hairSideBack(g: G, L: Look, rx: number, ry: number, view: View) {
+   const P = () => {
+     if (view === 'back') {
+-      if (L.hairStyle === 'bob' || L.hairStyle === 'wave') { g.moveTo(-rx * 1.14, ry * 0.5); g.ellipse(0, -ry * 0.08, rx * 1.12, ry * 1.04, 0, Math.PI * 0.85, Math.PI * 2.15); g.lineTo(rx * 0.5, ry * 0.42); g.lineTo(0, ry * 0.56); g.lineTo(-rx * 0.5, ry * 0.42); g.closePath(); }
++      if (L.hairStyle === 'bob' || L.hairStyle === 'wave' || L.hairStyle === 'locks') { g.moveTo(-rx * 1.14, ry * 0.5); g.ellipse(0, -ry * 0.08, rx * 1.12, ry * 1.04, 0, Math.PI * 0.85, Math.PI * 2.15); g.lineTo(rx * 0.5, ry * 0.42); g.lineTo(0, ry * 0.56); g.lineTo(-rx * 0.5, ry * 0.42); g.closePath(); }
+       else { // FACES: RC back of head = white ball under a dark hair CAP: lower edge at ear height with a pointed nape, crown whorl
+         const lo = L.hat ? 0.36 : 0.4;   // rounded hairline below the equator, short point at the nape (no up-notch -> no "mask")
+         g.moveTo(-rx * 1.0, ry * lo); g.ellipse(0, -ry * 0.04, rx * 1.04, ry * 1.0, 0, Math.PI * 0.97, Math.PI * 2.03);
+         g.quadraticCurveTo(rx * 0.6, ry * (lo + 0.24), rx * 0.12, ry * (lo + 0.3)); g.lineTo(0, ry * (lo + 0.38)); g.lineTo(-rx * 0.12, ry * (lo + 0.3));
+         g.quadraticCurveTo(-rx * 0.6, ry * (lo + 0.24), -rx * 1.0, ry * lo); }
+     } else {
+-      const long = L.hairStyle === 'bob' || L.hairStyle === 'wave';
++      const long = L.hairStyle === 'bob' || L.hairStyle === 'wave' || L.hairStyle === 'locks';
+       g.moveTo(rx * 0.55, -ry * 0.82);
+       g.quadraticCurveTo(rx * 0.1, -ry * 0.45, -rx * 0.12, -ry * 0.2);
+       g.quadraticCurveTo(-rx * 0.3, long ? ry * 0.3 : ry * 0.05, long ? -rx * 0.3 : -rx * 0.45, long ? ry * 0.7 : ry * 0.6);
+@@ -580,8 +624,8 @@
+       inkSil = (x, y) => { const r = Math.hypot(x / (rx * sw), y / (ry * sh2)); return Math.min(L.hat ? 0.3 : 1, Math.max(0, (r - 0.9) / 0.1)); };   // v12: hair under a hat = thin even line (no black blob at the temple)
+       try { if (view === 'front') hairFront(g, L, rx, ry);
+       else hairSideBack(g, L, rx, ry, view); } finally { inkSil = null; } }
+-    if (view === 'side') { g.beginPath(); ell(g, -rx * 0.18, ry * 0.12, 0.03 * k, 0.042 * k); fillInk(g, L.skin, 0.009); g.beginPath(); g.arc(-rx * 0.18, ry * 0.12, 0.016 * k, -1.2, 1.2); g.lineWidth = 0.005; g.stroke(); }
+-    if (view === 'back' && L.hairStyle !== 'bob' && L.hairStyle !== 'wave') for (const sx of [-1, 1]) { g.beginPath(); ell(g, sx * rx * 1.0, ry * 0.12, 0.028 * k, 0.04 * k); fillInk(g, FACE, 0.009); }   // FACES: ears = "back of the head" cue
++    if (view === 'side' && !L.noEars) { g.beginPath(); ell(g, -rx * 0.18, ry * 0.12, 0.03 * k, 0.042 * k); fillInk(g, L.skin, 0.009); g.beginPath(); g.arc(-rx * 0.18, ry * 0.12, 0.016 * k, -1.2, 1.2); g.lineWidth = 0.005; g.stroke(); }
++    if (view === 'back' && L.hairStyle !== 'bob' && L.hairStyle !== 'wave' && L.hairStyle !== 'locks' && !L.noEars) for (const sx of [-1, 1]) { g.beginPath(); ell(g, sx * rx * 1.0, ry * 0.12, 0.028 * k, 0.04 * k); fillInk(g, FACE, 0.009); }   // FACES: ears = "back of the head" cue
+     if (view === 'back') { g.beginPath(); g.moveTo(-0.05, ry * 0.86); g.quadraticCurveTo(0, ry * 0.68, 0.05, ry * 0.75); g.lineWidth = 0.005; g.strokeStyle = 'rgba(36,23,38,.4)'; g.stroke(); }
+   });
+ }
+@@ -759,7 +803,12 @@
+     g.fillStyle = 'rgba(232,110,100,.14)'; for (const s of [-1, 1]) { g.beginPath(); ell(g, s * 0.128, 0.058, 0.03, 0.018); g.fill(); }
+     if (L.mustache) { const P = () => { g.moveTo(0, 0.045); g.bezierCurveTo(-0.02, 0.03, -0.065, 0.03, -0.07, 0.065); g.quadraticCurveTo(-0.035, 0.062, 0, 0.07); g.quadraticCurveTo(0.035, 0.062, 0.07, 0.065); g.bezierCurveTo(0.065, 0.03, 0.02, 0.03, 0, 0.045); g.closePath(); };
+       g.beginPath(); P(); fillInk(g, L.hair === '#dedbe4' ? '#bfbac6' : L.hair, 0.007); }
+-    if (L.glasses) { rawInk++; for (const s of [-1, 1]) {   /* v12: rawInk = plain solid ink rims (no ribbon/offset -> no grey double ring) */ g.beginPath(); g.arc(s * EX, 0.006, 0.043, 0, 7); g.lineWidth = 0.0105; g.strokeStyle = INK;   /* LINE-AGENT: RC rims ~12 % of rim diameter (was 0.0075) */ g.stroke(); g.fillStyle = 'rgba(255,255,255,.12)'; g.fill(); }
++    if (L.glasses === 'rect') { rawInk++;   // HOST: rectangular frames = rounded rectangles + a straight bridge (variant of the round pair, no extra part)
++      for (const s of [-1, 1]) { const x0 = s * EX - 0.042, x1 = s * EX + 0.042, y0 = -0.026, y1 = 0.036, r = 0.012;
++        g.beginPath(); g.moveTo(x0 + r, y0); g.lineTo(x1 - r, y0); g.quadraticCurveTo(x1, y0, x1, y0 + r); g.lineTo(x1, y1 - r); g.quadraticCurveTo(x1, y1, x1 - r, y1); g.lineTo(x0 + r, y1); g.quadraticCurveTo(x0, y1, x0, y1 - r); g.lineTo(x0, y0 + r); g.quadraticCurveTo(x0, y0, x0 + r, y0); g.closePath();
++        g.lineWidth = 0.0095; g.strokeStyle = INK; g.stroke(); g.fillStyle = 'rgba(255,255,255,.12)'; g.fill(); }
++      g.beginPath(); g.moveTo(-EX + 0.042, -0.012); g.lineTo(EX - 0.042, -0.012); g.lineWidth = 0.008; g.strokeStyle = INK; g.stroke(); rawInk--;
++    } else if (L.glasses) { rawInk++; for (const s of [-1, 1]) {   /* v12: rawInk = plain solid ink rims (no ribbon/offset -> no grey double ring) */ g.beginPath(); g.arc(s * EX, 0.006, 0.043, 0, 7); g.lineWidth = 0.0105; g.strokeStyle = INK;   /* LINE-AGENT: RC rims ~12 % of rim diameter (was 0.0075) */ g.stroke(); g.fillStyle = 'rgba(255,255,255,.12)'; g.fill(); }
+       g.beginPath(); g.moveTo(-EX + 0.043, 0.001); g.quadraticCurveTo(0, -0.011, EX - 0.043, 0.001); g.lineWidth = 0.009; g.stroke(); rawInk--; }   // LINE-AGENT: bridge (was 0.0065)
+   });
+ }
+diff -ruN pa/src/engine/chars_full/rig.tsx pb/src/engine/chars_full/rig.tsx
+--- pa/src/engine/chars_full/rig.tsx	2026-12-12 13:09:30.906043361 +0000
++++ pb/src/engine/chars_full/rig.tsx	2026-12-12 13:09:30.906990703 +0000
+@@ -9,13 +9,15 @@
+ 
+ type V3 = [number, number, number];
+ export type ActName = 'idle' | 'walk' | 'talk' | 'push' | 'point' | 'cross' | 'flex' | 'shrug' | 'slump' | 'bounce' | 'cheer' | 'tired' | 'tiredWalk'
+-  | 'wink' | 'lookSide' | 'think' | 'present' | 'proud' | 'eureka' | 'pull' | 'wave';
++  | 'wink' | 'lookSide' | 'think' | 'present' | 'proud' | 'eureka' | 'pull' | 'wave' | 'waveChest';
+ export type PersonP = {
+   who: Who; p: V3; act?: ActName; expr?: Expr;
+   from?: {act: ActName; expr?: Expr}; k?: number;     // cross-fade from a previous action (k: 0 = from, 1 = act)
+   lf?: number;                                         // frames since `act` started (pop-in gestures)
+   talk?: boolean; view?: View | 'auto'; dir?: 1 | -1; look?: number; turn?: number; pace?: number; seed?: number;
+   basket?: boolean; sweat?: boolean; pointUp?: boolean;
++  /** BRANDING: no contact-shadow blob under the feet (chroma-key stills) */
++  noShadow?: boolean;
+   /** seated on a chair (front: thighs foreshortened; side: thighs forward), hip at ~0.5 m */
+   sit?: boolean;
+   /** background extra (culled far from camera) / sitting inside a car (checker: exempt from person-car overlap) */
+@@ -236,6 +238,8 @@
+     return p;
+   },
+   wave: (c) => { const p = idle(c), e = backOut(c.lf / 8); p.aR = blendArm(p.aR, [2.3, 0.35 + 0.4 * Math.sin(c.f * 0.55), 0], e); p.hR = 'open'; p.hd = 0.05; return p; },
++  // BRANDING: low friendly wave - upper arm out and slightly down, forearm up beside the chest (hand stays near chest height, inside a circular avatar crop)
++  waveChest: (c) => { const p = idle(c), e = backOut(c.lf / 8); p.aR = blendArm(p.aR, [1.0, 1.5 + 0.3 * Math.sin(c.f * 0.55), 0], e); p.hR = 'open'; p.hd = 0.05; return p; },
+ };
+ function blendArm(a: Arm, b: Arm, k: number): Arm { return [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)]; }
+ 
+@@ -384,7 +388,7 @@
+   const side = view === 'side', back = view === 'back', sg = side ? 1 : -1, Z = ZT[view];
+   setInkFlip(dir);   // LINE-AGENT: mirrored rigs (dir < 0) get textures whose heavy ink side stays at the screen lower-right
+   // ---- textures (cached)
+-  const thigh = limbTex('leg', SK.T), shin = limbTex('shin', SK.S),   /* SHAPE: tapered lower segments */ foot = footTex(side ? 'side' : 'front', L.shoe ?? '#2a1d1a', L.outfit === 'dress');
++  const thigh = limbTex('leg', SK.T, undefined, L.legCol), shin = limbTex('shin', SK.S, undefined, L.legCol),   /* SHAPE: tapered lower segments */ foot = footTex(side ? 'side' : 'front', L.shoe ?? '#2a1d1a', L.outfit === 'dress');
+   const ua = limbTex(big ? 'bigU' : 'arm', SK.UA, FACE), fa = limbTex(big ? 'bigF' : 'fore', SK.FA, FACE);
+   const ex = EXPR[p.expr], eyeK = p.blink && ex.e !== 'closed' && ex.e !== 'happy' ? (ex.e === 'wink' ? 'wink' : 'blink') : ex.e;
+   // ---- ground solve: the lower foot stays on the floor
+@@ -419,7 +423,7 @@
+   const drip = (f * 0.004) % 0.09;
+   const el = (   // LINE-AGENT: built while setInkFlip(dir) is active, then reset
+     <group position={c.p} rotation={[0, yaw, 0]}>
+-      <mesh geometry={blobGeo} material={blobMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.006, 0]} scale={[0.27 * S, 0.15 * S, 1]} />
++      {!c.noShadow && <mesh geometry={blobGeo} material={blobMat} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.006, 0]} scale={[0.27 * S, 0.15 * S, 1]} />}
+       <group scale={[dir * S / Math.sqrt(p.sq), S * p.sq, S]}>
+         <group position={[0, hipY, 0]}>
+           {leg(p.lL, sg, hipx[0], Z.lL, side)}
+diff -ruN pa/src/engine/check/check_framing.ts pb/src/engine/check/check_framing.ts
+--- pa/src/engine/check/check_framing.ts	2026-12-12 13:09:30.910506298 +0000
++++ pb/src/engine/check/check_framing.ts	2026-12-12 13:09:30.911845122 +0000
+@@ -10,7 +10,7 @@
+ //   SIGN   a text sign sharp in the eye zone (or very big)  EDGE  a standing non-subject face half cut by the frame edge
+ //   FGBLOCK a non-subject in the foreground covering the subject; OCCL by passing people only counts if it lasts >= 5 frames
+ import * as THREE from 'three';
+-import {camAt, applyCam, oldF, setupAt, charPts, findPerson, inWhip, ASPECT, Setup, propBox, KICKS} from '../camera/camera';
++import {camAt, applyCam, oldF, setupAt, charPts, findPerson, inWhip, ASPECT, XS, XSG, Setup, propBox, KICKS} from '../camera/camera';
+ import {TOTAL, type V3} from '../core/clock';
+ import {stage, velocities} from '../core/staging';
+ import {SOLIDS} from '@story/solids';
+@@ -76,10 +76,10 @@
+           else if (!s.ecu && n === 'top' && pn.y > 0.95 && pn.z < 1) add('HEADROOM', `${arg} head top touches the frame top (y=${pn.y.toFixed(2)})`); }
+         if (k === 'arms') for (const [n, v] of [['handL', q.handL], ['handR', q.handR]] as [string, THREE.Vector3][]) { const pn = P(v); if (v.y < q.hips.y + 0.15) continue; /* hanging hands may leave an MCU */ grow(pn); if (!(pn.z < 1 && Math.abs(pn.x) < 1.15 && Math.abs(pn.y) < 1.05)) /* a fingertip past the edge mid-swing is fine */ add('HANDS', `${arg} ${n} out (${pn.x.toFixed(2)},${pn.y.toFixed(2)})`); }
+         if (s.size === 'FS' || s.size === 'WS' || s.size === 'EWS') { const pn = P(q.feet); grow(pn); if (!isIn(pn)) add('FEET', `${arg} feet out (${pn.x.toFixed(2)},${pn.y.toFixed(2)})`); }
+-        if (single && SINGLE_HW[s.size]) { const w = Math.abs(P(q.cheekR).x - P(q.cheekL).x) / 2, tgt = SINGLE_HW[s.size] * ((s.push ?? 1.05) > 1 ? 1 : 1);
++        if (single && SINGLE_HW[s.size]) { const w = Math.abs(P(q.cheekR).x - P(q.cheekL).x) / 2, tgt = SINGLE_HW[s.size] * XS * ((s.push ?? 1.05) > 1 ? 1 : 1);
+           if (w < tgt * 0.72 && !settling) add('SIZE', `${arg} head ${(w * 100).toFixed(0)}% of width < target ${(tgt * 100).toFixed(0)}%`);
+           if (w > tgt * 1.5 && !s.ecu) add('SIZE', `${arg} head ${(w * 100).toFixed(0)}% of width > target ${(tgt * 100).toFixed(0)}%`);
+-          const cx = (P(q.cheekR).x + P(q.cheekL).x) / 2; if (Math.abs(cx - (s.sx ?? 0)) > 0.3) add('OFFC', `${arg} head centre x=${cx.toFixed(2)}`); }
++          const cx = (P(q.cheekR).x + P(q.cheekL).x) / 2; if (Math.abs(cx - (s.sx ?? 0) * XS) > 0.3 * XS) add('OFFC', `${arg} head centre x=${cx.toFixed(2)}`); }
+         if (s.size === 'CU' || s.size === 'MCU') for (const [n, v] of [['eyes', q.eyes], ['mouth', q.mouth]] as [string, THREE.Vector3][]) { const y = P(v).y; if (y > -0.47 && y < -0.34) add('CAPT', `${arg} ${n} under caption (y=${y.toFixed(2)})`); }
+         // occlusion of the face
+         for (const v of [q.eyes, q.head, q.cheekL.clone().lerp(q.head, 0.35), q.cheekR.clone().lerp(q.head, 0.35)]) {   // centre + both sides of the face
+@@ -116,7 +116,7 @@
+       const fw = new THREE.Vector3(); cam.getWorldDirection(fw); const d = v.clone().sub(c.p).dot(fw), coc = Math.abs(c.cInf * (1 - c.focus / Math.max(d, 0.01)));
+       const backWall = sp[2] < -13.9;   // back-wall signs hang above the 2 m aisle slabs, so aisle boxes don't hide them
+       let hidden = false; for (const b of SET) if (!(backWall && b[6].startsWith('aisle shelf')) && segHits(c.p, v, b, 0.15)) { hidden = true; break; }
+-      const central = Math.abs(n.x) < 0.55 && n.y > -0.3 && n.y < 0.6, big = 1.0 / (d * Math.tan(c.fov * Math.PI / 360) * ASPECT) > 0.6;   // the eye zone / a sign wider than 30 % of the frame
++      const central = Math.abs(n.x) < 0.55 * XSG && n.y > -0.3 && n.y < 0.6, big = 1.0 / (d * Math.tan(c.fov * Math.PI / 360) * ASPECT) > 0.6;   // the eye zone / a sign wider than 30 % of the frame
+       const loud = name === 'COFFEE' && 1.3 / (d * Math.tan(c.fov * Math.PI / 360) * ASPECT) > 0.2 && coc < (central ? 14 : 14);   /* the big red COFFEE ad: must be out of frame or very soft */   // big red ad: soft in the corners, very soft near the centre   // the big red COFFEE ad (user complaint): not anywhere in frame unless very soft
+       if (!hidden && ((coc < 6 && (central || big)) || loud) && !s.sub.includes('prop:' + name)) add('SIGN', `${name} sign sharp in the ${central ? 'centre' : 'frame'} (blur ${coc.toFixed(1)} px)`); }
+     // other people: a non-subject face half cut by the frame edge (EDGE), or a non-subject person in front of the subject
+diff -ruN pa/src/engine/render/Video.tsx pb/src/engine/render/Video.tsx
+--- pa/src/engine/render/Video.tsx	2026-12-12 13:09:30.915338691 +0000
++++ pb/src/engine/render/Video.tsx	2026-12-12 13:09:30.916419186 +0000
+@@ -157,7 +157,7 @@
+   const [a, b] = CAPS[ci], end = WORDS[b][2] + 0.6, next = CAPS[ci + 1] ? WORDS[CAPS[ci + 1][0]][1] : 1e9;
+   if (t > Math.min(end, next)) return null;
+   const txt = WORDS.slice(a, b + 1).map((w) => w[0]).join(' ').replace(/["\u201d\u201c]/g, '').toLowerCase();
+-  const k = width / 1080;
++  const k = Math.min(width, height) / 1080;   // 9:16: width/1080 as before; 16:9: height/1080
+   return (
+     <div style={{position: 'absolute', left: 0, right: 0, top: height * 0.703, transform: 'translateY(-50%)', textAlign: 'center',
+       fontFamily: '"Archivo Black", Impact, sans-serif', fontSize: 74 * k, lineHeight: 1.1, color: '#fff', letterSpacing: 0.5 * k,
+diff -ruN pa/src/videos/02_dandy_test/ENGINE pb/src/videos/02_dandy_test/ENGINE
+--- pa/src/videos/02_dandy_test/ENGINE	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/ENGINE	2026-12-12 13:09:30.923088354 +0000
+@@ -0,0 +1 @@
++engine v1
+diff -ruN pa/src/videos/02_dandy_test/VERSION pb/src/videos/02_dandy_test/VERSION
+--- pa/src/videos/02_dandy_test/VERSION	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/VERSION	2026-12-12 13:09:30.923105477 +0000
+@@ -0,0 +1 @@
++v1
+diff -ruN pa/src/videos/02_dandy_test/look.ts pb/src/videos/02_dandy_test/look.ts
+--- pa/src/videos/02_dandy_test/look.ts	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/look.ts	2026-12-12 13:09:30.923094113 +0000
+@@ -0,0 +1,7 @@
++// TEMPLATE light story: [start seconds, 'day' | 'golden' | 'workshop'] and an optional practical-lit interior.
++import type {Tod} from '../../engine/look/look';
++export const TOD: [number, Tod][] = [[0, 'day']];
++export const INTERIOR = {shots: [] as string[], centre: [0, 0] as [number, number], pool: [0, 0, 0] as [number, number, number],
++  lamp: [0, 2.3, 0] as [number, number, number], lampPt: [0, 2.25, 0] as [number, number, number], cool: [0, 2.2, 0] as [number, number, number], warm: [0, 2.7, 0] as [number, number, number]};
++/** night mood 0..1 (0 = none) */
++export const MOOD = (_f: number) => 0;
+diff -ruN pa/src/videos/02_dandy_test/set.tsx pb/src/videos/02_dandy_test/set.tsx
+--- pa/src/videos/02_dandy_test/set.tsx	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/set.tsx	2026-12-12 13:09:30.923082205 +0000
+@@ -0,0 +1,16 @@
++// TEMPLATE set: pick kits (engine/kits/*) + story props. Rendered before (SetBefore) and after (SetAfter) the characters.
++import React from 'react';
++import * as THREE from 'three';
++import type {Tod} from '../../engine/look/look';
++import {useMats, Set, type Mats} from '../../engine/kits/grocery/store';
++import {Town, StreetClock} from '../../engine/kits/downtown/town';
++import {Car} from '../../engine/kits/downtown/street';
++import type {Stage} from './stage';
++export const AUDIO: {voice: string | null; bed: string | null} = {voice: null, bed: null};
++export const useSetData = () => useMats();
++type P = {d: Mats; f: number; st: Stage; cam: THREE.Vector3; vel: (THREE.Vector3 | null)[]; tod: Tod};
++export const SetBefore: React.FC<P> = ({d, f, st, tod}) => (<>
++  <Set m={d} f={f} /><Town tod={tod} /><StreetClock hours={st.clock} />
++  {st.cars.map((c, i) => <Car key={i} c={c} />)}
++</>);
++export const SetAfter: React.FC<P> = () => null;
+diff -ruN pa/src/videos/02_dandy_test/solids.ts pb/src/videos/02_dandy_test/solids.ts
+--- pa/src/videos/02_dandy_test/solids.ts	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/solids.ts	2026-12-12 13:09:30.923070063 +0000
+@@ -0,0 +1,6 @@
++// TEMPLATE solids for the checkers + gate waivers (every waiver needs a reason the user accepted).
++import {townSolids} from '../../engine/kits/downtown/townData';
++type Box = [number, number, number, number, number, number, string];
++export const SOLIDS: Box[] = [...townSolids()];
++export const LOGIC_SOLIDS: Box[] = townSolids().filter((b) => b[2] < 1.0 && !b[6].startsWith('far car'));
++export const GATE_WAIVERS: {key: string; kind: string; why: string}[] = [];
+diff -ruN pa/src/videos/02_dandy_test/stage.ts pb/src/videos/02_dandy_test/stage.ts
+--- pa/src/videos/02_dandy_test/stage.ts	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/stage.ts	2026-12-12 13:09:30.923063412 +0000
+@@ -0,0 +1,19 @@
++// TEST staging for the HOST character 'dandy': shot 'front' (3/4-ish, smug, looks at the camera) and shot 'side' (profile).
++// Render: VIDEO=02_dandy_test (see references/09_WIDE_16x9.md for the 16:9 switch).
++import {TOTAL, shotAt, type V3} from '../../engine/core/clock';
++import {autoGaze} from '../../engine/core/staging';
++import {PersonP} from '../../engine/chars/rig';
++import type {CarP, MeterP, Things} from '../../engine/kits/downtown/street';
++import type {CartP} from '../../engine/kits/grocery/store';
++export {TOTAL, shotAt};
++export type Stage = {people: PersonP[]; carts: CartP[]; extra: string[]; cars: CarP[]; meters: MeterP[]; things: Things; clock: number; nStoryCars: number};
++export function stage(f: number): Stage {
++  const s = shotAt(f), lf = s.lf, P: PersonP[] = [], K: CarP[] = [], Mt: MeterP[] = [];
++  K.push({p: [6.75, 0, 9.45], ry: Math.PI, col: '#2f4f6a'}, {p: [-6.75, 0, 9.45], ry: Math.PI, col: '#a8443a'});
++  switch (s.name) {
++    case 'front': P.push({who: 'dandy', p: [0, 0, 7.5], act: 'idle', expr: 'smug', gaze: 'cam', view: 'front'}); break;
++    case 'side': P.push({who: 'dandy', p: [0, 0, 7.5], act: 'idle', expr: 'neutral', view: 'side', dir: 1}); break;
++  }
++  autoGaze(P, Mt);
++  return {people: P, carts: [], extra: [], cars: K, meters: Mt, things: {}, clock: 9 + f / 30 / 120, nStoryCars: K.length};
++}
+diff -ruN pa/src/videos/02_dandy_test/takes.ts pb/src/videos/02_dandy_test/takes.ts
+--- pa/src/videos/02_dandy_test/takes.ts	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/takes.ts	2026-12-12 13:09:30.923076204 +0000
+@@ -0,0 +1,11 @@
++// TEMPLATE camera: one continuous take per beat; keys name a subject + size + angle, the engine solves the framing.
++import {K, type Take, type Kick, type Whip, type Flash, type Props} from '../../engine/camera/takes_api';
++import {SHOT_REAL as R} from './timeline';
++export const PROPS: Props = {};
++export const TAKES: Take[] = [
++  {name: 'front', why: 'host, front view, mid shot', keys: [K(R.front, 'dandy', 'MS', 0, 3, 40, {})]},
++  {name: 'side', why: 'host, profile, mid shot', keys: [K(R.side, 'dandy', 'MS', 0, 3, 40, {})]},
++];
++export const KICKS: Kick[] = [];
++export const WHIPS: Whip[] = [];
++export const FLASHES: Flash[] = [];
+diff -ruN pa/src/videos/02_dandy_test/timeline.ts pb/src/videos/02_dandy_test/timeline.ts
+--- pa/src/videos/02_dandy_test/timeline.ts	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/timeline.ts	2026-12-12 13:09:30.923044456 +0000
+@@ -0,0 +1,13 @@
++// TEMPLATE timeline (placeholder words). For a real video this file is GENERATED:
++//   python3 src/engine/tools/timeline.py script.txt words.json ../../../public/<id>/voice.wav timeline.ts
++export const FPS = 30;
++export const OLD_TOTAL = 150;
++export const WORDS: [string, number, number][] = [['This', 0.2, 0.5], ['is', 0.5, 0.7], ['a', 0.7, 0.8], ['test.', 0.8, 1.3], ['Watch', 2.6, 3.0], ['him', 3.0, 3.2], ['wave.', 3.2, 3.8]];
++export const CAPS: [number, number][] = [];   // no captions in this test
++export const SHOT_START: Record<string, number> = {front: 0, side: 75};
++export const SHOT_REAL: Record<string, number> = {front: 0, side: 2.5};
++export const WORDS_REAL = WORDS;
++export const END_REAL = 5.0;
++export const VOICE_END = 5.0;
++export const WARP: [number, number][] = [[0, 0], [5, 5]];
++export const warp = (t: number) => t;
+diff -ruN pa/src/videos/02_dandy_test/tsconfig.json pb/src/videos/02_dandy_test/tsconfig.json
+--- pa/src/videos/02_dandy_test/tsconfig.json	1970-01-01 00:00:00.000000000 +0000
++++ pb/src/videos/02_dandy_test/tsconfig.json	2026-12-12 13:09:30.923099896 +0000
+@@ -0,0 +1 @@
++{"extends": "../../../tsconfig.json", "compilerOptions": {"paths": {"@story/*": ["./*"]}, "noEmit": true}, "include": ["../../engine/**/*", "./**/*", "../../Root.tsx", "../../index.ts"]}
