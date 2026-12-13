@@ -1,0 +1,33 @@
+name: Render branding stills
+
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: code
+
+jobs:
+  brand:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: System libraries for Chromium
+        working-directory: .
+        run: sudo apt-get update && sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libgbm-dev libasound2t64 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libatk-bridge2.0-0 libpango-1.0-0 libcairo2 libcups2
+      - run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Profile picture (1080x1080)
+        run: mkdir -p ../exports && npx remotion still src/branding/index.ts Pfp ../exports/pfp.png --gl=swangle --timeout=300000
+      - name: Green-screen full body (1080x1920)
+        run: npx remotion still src/branding/index.ts GreenScreen ../exports/greenscreen_fullbody.png --gl=swangle --timeout=300000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: branding-stills
+          path: |
+            exports/pfp.png
+            exports/greenscreen_fullbody.png
+          retention-days: 14
